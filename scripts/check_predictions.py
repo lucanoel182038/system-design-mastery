@@ -22,7 +22,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FOLDER = re.compile(r"^\d{2}-[a-z0-9-]+$")
-EXPERIMENT = re.compile(r"<!-- predict: (.+?) => (.+?) -->\s*```text\n(.*?)```", re.DOTALL)
+# Match OLD and NEW on a single line so a malformed marker can't swallow a later valid one.
+EXPERIMENT = re.compile(r"<!-- predict: ([^\n]+?) => ([^\n]+?) -->\s*```text\n(.*?)```", re.DOTALL)
 # Run the changed source as if it were demo.py itself, so its imports and paths still work.
 RUNNER = ("import sys; sys.path.insert(0, '.'); source = sys.stdin.read(); "
           "exec(compile(source, 'demo.py', 'exec'), "
@@ -48,20 +49,38 @@ def run_changed_demo(folder: Path, old: str, new: str) -> str:
 def check_folder(folder: Path) -> tuple[int, list[str]]:
     """(experiments found, problems) for one chapter or design."""
     readme = folder / "README.md"
-    experiments = EXPERIMENT.findall(readme.read_text(encoding="utf-8"))
+    text = readme.read_text(encoding="utf-8")
+    marker_count = text.count("<!-- predict:")
+    experiments = EXPERIMENT.findall(text)
     problems = []
-    name = folder.relative_to(REPO_ROOT).as_posix()
+    # Fall back to the full path so tests can pass folders outside REPO_ROOT.
+    try:
+        readme_path = readme.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        readme_path = readme.as_posix()
+    if marker_count != len(experiments):
+        problems.append(
+            f"{readme_path}: found {marker_count} '<!-- predict:' marker(s), "
+            f"but only {len(experiments)} matched an experiment "
+            f"(check for a malformed marker or text before its ```text block)"
+        )
     for old, new, expected in experiments:
+        expected_lines = [line.strip() for line in expected.splitlines() if line.strip()]
+        if not expected_lines:
+            problems.append(
+                f"{readme_path}: {new}: prediction block has no non-blank lines to check"
+            )
+            continue
         try:
             output = {line.strip() for line in run_changed_demo(folder, old, new).splitlines()}
         except (ValueError, RuntimeError) as error:
-            problems.append(f"{name}: {new}: {error}")
+            problems.append(f"{readme_path}: {new}: {error}")
             continue
-        for line in expected.strip("\n").splitlines():
+        for line in expected_lines:
             # Answers may quote lines from anywhere in the output, so compare stripped lines.
-            if line.strip() and line.strip() not in output:
-                problems.append(f"{name}: {new}: this line is not in the real output:\n"
-                                f"    {line.strip()}")
+            if line not in output:
+                problems.append(f"{readme_path}: {new}: this line is not in the real output:\n"
+                                f"    {line}")
     return len(experiments), problems
 
 
